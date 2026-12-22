@@ -1,0 +1,55 @@
+*nat
+:PREROUTING ACCEPT [0:0]
+:INPUT ACCEPT [0:0]
+:OUTPUT ACCEPT [0:0]
+:POSTROUTING ACCEPT [0:0]
+# SNAT des clients VPN (10.99.0.0/24) vers l'IP publique de VM6 (41.242.98.108) pour joindre VM10
+-A POSTROUTING -o ens18 -s 10.99.0.0/24 -d 41.242.98.107/32 -j SNAT --to-source 41.242.98.108
+COMMIT
+
+*filter
+:INPUT DROP [0:0]
+:FORWARD DROP [0:0]
+:OUTPUT ACCEPT [0:0]
+:FINANCE-VPN-OUT - [0:0]
+
+# 1. Trafic local (boucle) et connexions déjà établies
+-A INPUT -i lo -j ACCEPT
+-A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+
+# 2. Ton accès SSH de secours (depuis 41.242.98.99) + SSH interne depuis VM10 (192.168.30.1)
+-A INPUT -i ens18 -s 41.242.98.99/32 -d 41.242.98.108/32 -p tcp --dport 22 -j ACCEPT
+-A INPUT -i ens19 -s 192.168.30.1/32 -d 192.168.30.3/32 -p tcp --dport 22 -j ACCEPT
+
+# 3. Flux privé depuis VM7 (192.168.30.2) vers VM6 (192.168.30.3) sur ens19
+-A INPUT -i ens19 -s 192.168.30.2/32 -d 192.168.30.3/32 -p tcp --dport 22 -j ACCEPT
+
+# 4. Entrées OpenVPN (UDP 2025) et SSH Bastion (TCP 2026)
+-A INPUT -i ens18 -d 41.242.98.108/32 -p udp --dport 2025 -j ACCEPT
+-A INPUT -i tun0 -d 10.99.0.1/32 -s 10.99.0.5/32 -p tcp --dport 2026 -j ACCEPT
+-A INPUT -i tun0 -d 10.99.0.1/32 -s 10.99.0.96/27 -p tcp --dport 2026 -j ACCEPT
+-A INPUT -i tun0 -d 10.99.0.1/32 -p tcp --dport 2026 -j DROP
+
+# 5. Transfert (FORWARD) entre le tunnel VPN (tun0) et VM10 (41.242.98.107)
+-A FORWARD -i ens18 -o tun0 -s 41.242.98.107/32 -d 10.99.0.0/24 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+-A FORWARD -i tun0 -o ens18 -d 41.242.98.107/32 -j FINANCE-VPN-OUT
+
+# 6. Filtrage par groupe VPN
+# Préproduction et Android -> 18443
+-A FINANCE-VPN-OUT -s 10.99.0.2/32 -p tcp -m multiport --dports 18443 -j ACCEPT
+-A FINANCE-VPN-OUT -s 10.99.0.3/32 -p tcp -m multiport --dports 18443 -j ACCEPT
+-A FINANCE-VPN-OUT -s 10.99.0.64/27 -p tcp -m multiport --dports 18443 -j ACCEPT
+# Production -> 18444
+-A FINANCE-VPN-OUT -s 10.99.0.254/32 -p tcp -m multiport --dports 18444 -j ACCEPT
+-A FINANCE-VPN-OUT -s 10.99.0.32/27 -p tcp -m multiport --dports 18444 -j ACCEPT
+-A FINANCE-VPN-OUT -s 10.99.0.192/27 -p tcp -m multiport --dports 18444 -j ACCEPT
+# Données -> 18447, 18448, 18449, 18451
+-A FINANCE-VPN-OUT -s 10.99.0.4/32 -p tcp -m multiport --dports 18447,18448,18449,18451 -j ACCEPT
+-A FINANCE-VPN-OUT -s 10.99.0.128/27 -p tcp -m multiport --dports 18447,18448,18449,18451 -j ACCEPT
+# Outils -> 18102, 18200, 18445, 18446, 18450, 2026
+-A FINANCE-VPN-OUT -s 10.99.0.5/32 -p tcp -m multiport --dports 18102,18200,18445,18446,18450,2026 -j ACCEPT
+-A FINANCE-VPN-OUT -s 10.99.0.96/27 -p tcp -m multiport --dports 18102,18200,18445,18446,18450,2026 -j ACCEPT
+# Refus par défaut pour tout le reste
+-A FINANCE-VPN-OUT -j DROP
+
+COMMIT

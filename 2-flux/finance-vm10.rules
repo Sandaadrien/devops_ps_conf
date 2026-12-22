@@ -1,0 +1,31 @@
+*nat
+:PREROUTING ACCEPT [0:0]
+:INPUT ACCEPT [0:0]
+:OUTPUT ACCEPT [0:0]
+:POSTROUTING ACCEPT [0:0]
+COMMIT
+
+*filter
+:INPUT DROP [0:0]
+:FORWARD DROP [0:0]
+:OUTPUT ACCEPT [0:0]
+
+# 1. Trafic local (boucle) et connexions déjà établies
+-A INPUT -i lo -j ACCEPT
+-A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+
+# 2. Ton accès SSH de secours (depuis 41.242.98.99 sur ens18)
+-A INPUT -i ens18 -s 41.242.98.99/32 -d 41.242.98.107/32 -p tcp --dport 22 -j ACCEPT
+
+# 3. Flux privés autorisés vers VM10
+# Proxy de sortie (egress) depuis VM7 (192.168.30.2) vers VM10 (192.168.30.1) sur ens19
+-A INPUT -i ens19 -s 192.168.30.2/32 -d 192.168.30.1/32 -p tcp --dport 3128 -j ACCEPT
+# Relais API depuis VM1 (192.168.60.2) vers l'IP publique de VM10
+-A INPUT -s 192.168.60.2/32 -d 41.242.98.107/32 -p tcp --dport 18381 -j ACCEPT
+
+# 4. Ports exposés sur l'IP publique ens18 (Certbot HTTP-01 + accès VPN SNAT depuis VM6)
+-A INPUT -i ens18 -d 41.242.98.107/32 -p tcp --dport 80 -j ACCEPT
+-A INPUT -i ens18 -s 41.242.98.108/32 -d 41.242.98.107/32 -p tcp -m multiport --dports 2026,18102,18200,18443:18451 -j ACCEPT
+-A INPUT -i ens18 -d 41.242.98.107/32 -p tcp -m multiport --dports 2026,18102,18200,18443:18451 -j DROP
+
+COMMIT
